@@ -30,6 +30,7 @@ function existing(
   input: Partial<RssEntryIdentityRow> & Pick<RssEntryIdentityRow, "id" | "source_hash">,
 ): RssEntryIdentityRow {
   return {
+    published_at: "2026-06-20T00:00:00.000Z",
     canonical_url: null,
     category: null,
     tags_json: "[]",
@@ -111,6 +112,45 @@ describe("resolveRssEntryUpsertIds", () => {
 });
 
 describe("planRssEntryWrites", () => {
+  const latest = entry({ id: "rss_post", sourceHash: "latest" });
+  const older = entry({ id: latest.id, sourceHash: "older", publishedAt: "2026-06-19T00:00:00.000Z" });
+  const stored = existing({ id: latest.id, source_hash: latest.sourceHash });
+
+  it("keeps the newest version regardless of feed order, even when it matches the stored row", () => {
+    for (const entries of [[older, latest], [latest, older]]) {
+      expect(planRssEntryWrites(entries, [], []).entries).toEqual([latest]);
+      expect(planRssEntryWrites(entries, [stored], []).entries).toEqual([]);
+    }
+  });
+
+  it.each([older.publishedAt, null])("preserves new feed membership but rejects stale content (%s)", (publishedAt) => {
+    const otherFeed = { ...older, feedId: "feed-2", publishedAt };
+    const plan = planRssEntryWrites([otherFeed], [stored], []);
+    expect(plan.entries).toEqual([]);
+    expect(plan.relations).toEqual([otherFeed]);
+  });
+
+  it("prefers dated articles to undated copies and fills missing dates", () => {
+    const undated = { ...older, publishedAt: null };
+    const missing = { ...stored, source_hash: undated.sourceHash, published_at: null };
+    expect(planRssEntryWrites([undated, latest], [missing], []).entries).toEqual([latest]);
+    expect(planRssEntryWrites([latest, undated], [], []).entries).toEqual([latest]);
+  });
+
+  it("compares the instants of legacy timestamps with explicit offsets", () => {
+    const earlier = { ...stored, published_at: "2026-06-20T08:00:00+09:00" };
+    const later = { ...stored, published_at: "2026-06-19T18:00:00-07:00" };
+    const corrected = { ...latest, sourceHash: "updated" };
+    expect(planRssEntryWrites([corrected], [earlier], []).entries).toEqual([corrected]);
+    expect(planRssEntryWrites([corrected], [later], []).entries).toEqual([]);
+  });
+
+  it("uses feed order to break ties and accepts corrections at the same timestamp", () => {
+    const corrected = { ...latest, title: "Correction", sourceHash: "corrected" };
+    expect(planRssEntryWrites([corrected, latest], [stored], []).entries).toEqual([corrected]);
+    expect(planRssEntryWrites([latest, corrected], [stored], []).entries).toEqual([]);
+  });
+
   it("writes one article and one relation per feed when an item is cross-posted", () => {
     const plan = planRssEntryWrites(
       [
