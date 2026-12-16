@@ -607,6 +607,7 @@ export type RssEntryUpsert = {
 export type RssEntryIdentityRow = {
   id: string;
   source_hash: string;
+  published_at: string | null;
   canonical_url: string | null;
   category: string | null;
   tags_json: string;
@@ -650,10 +651,13 @@ export async function upsertRssEntries(db: D1Database, entries: RssEntryUpsert[]
       tags_json = excluded.tags_json,
       source_hash = excluded.source_hash,
       canonical_url = excluded.canonical_url
-    where rss_entries.source_hash is not excluded.source_hash
-      or rss_entries.category is not excluded.category
-      or rss_entries.tags_json is not excluded.tags_json
-      or rss_entries.canonical_url is not excluded.canonical_url`,
+    where (julianday(rss_entries.published_at) is null
+        or julianday(excluded.published_at) >= julianday(rss_entries.published_at))
+      and (rss_entries.source_hash is not excluded.source_hash
+        or rss_entries.published_at is not excluded.published_at
+        or rss_entries.category is not excluded.category
+        or rss_entries.tags_json is not excluded.tags_json
+        or rss_entries.canonical_url is not excluded.canonical_url)`,
   );
   const entryFeedStatement = db.prepare(
     `insert into rss_entry_feeds (
@@ -705,10 +709,9 @@ export function planRssEntryWrites(
   const relationsByKey = new Map<string, RssEntryUpsert>();
 
   for (const entry of entries) {
-    const existing = existingById.get(entry.id);
     const current = entriesById.get(entry.id);
-
-    if (!current || (!needsRssEntryWrite(current, existing) && needsRssEntryWrite(entry, existing))) {
+    // Keep the first item on ties, not the first change.
+    if (!current || publicationTime(entry.publishedAt) > publicationTime(current.publishedAt)) {
       entriesById.set(entry.id, entry);
     }
 
@@ -727,10 +730,16 @@ function rssEntryFeedKey(entryId: string, feedId: string): string {
   return `${entryId}\u0000${feedId}`;
 }
 
+function publicationTime(value: string | null): number {
+  const time = value === null ? NaN : Date.parse(value);
+  return Number.isFinite(time) ? time : -Infinity;
+}
+
 function needsRssEntryWrite(entry: RssEntryUpsert, existing: RssEntryIdentityRow | undefined): boolean {
   if (!existing) return true;
-  // sourceHash already covers title, link, and publishedAt; compare derived fields separately.
+  if (publicationTime(entry.publishedAt) < publicationTime(existing.published_at)) return false;
   return (
+    existing.published_at !== entry.publishedAt ||
     existing.source_hash !== entry.sourceHash ||
     existing.category !== entry.category ||
     existing.tags_json !== JSON.stringify(entry.tags) ||
@@ -805,7 +814,7 @@ async function selectRssEntryIdentities(
   const placeholders = values.map(() => "?").join(", ");
   const result = await db
     .prepare(
-      `select id, source_hash, canonical_url, category, tags_json from rss_entries where ${column} in (${placeholders})`,
+      `select id, source_hash, published_at, canonical_url, category, tags_json from rss_entries where ${column} in (${placeholders})`,
     )
     .bind(...values)
     .all<RssEntryIdentityRow>();
