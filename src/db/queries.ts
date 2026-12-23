@@ -212,10 +212,19 @@ export async function listRssEntries(db: D1Database, filters: RssEntryFilters = 
     bindings.push(filters.since);
   }
 
+  const unfiltered = clauses.length === 0;
+  const latest = unfiltered && Number.isSafeInteger(limit) && limit > 0 && limit <= 24 && offset === 0;
+  // Resolve the small page before aggregating feed memberships. All unfiltered pages share the
+  // same tie-breaker; filtered queries keep their prior ordering.
+  const prefix = latest
+    ? "with latest as materialized (select e.id from rss_entries e order by coalesce(e.published_at,e.fetched_at) desc,e.id asc limit ? offset ?)"
+    : "";
+  const entries = latest ? "latest l cross join rss_entries e on e.id=l.id" : "rss_entries e";
+  const suffix = (unfiltered ? ", e.id asc" : "") + (latest ? "" : " limit ? offset ?");
   const where = clauses.length > 0 ? `where ${clauses.join(" and ")}` : "";
   const result = await db
     .prepare(
-      `select
+      `${prefix} select
         e.id,
         coalesce(e.feed_id, min(ef.feed_id)) as feed_id,
         group_concat(distinct ef.feed_id) as feed_ids,
@@ -228,13 +237,12 @@ export async function listRssEntries(db: D1Database, filters: RssEntryFilters = 
         e.tags_json,
         e.source_hash,
         e.canonical_url
-      from rss_entries e
+      from ${entries}
       left join rss_entry_feeds ef on ef.entry_id = e.id
       left join rss_feeds f on f.id = ef.feed_id
       ${where}
       group by e.id
-      order by coalesce(e.published_at, e.fetched_at) desc
-      limit ? offset ?`,
+      order by coalesce(e.published_at, e.fetched_at) desc${suffix}`,
     )
     .bind(...bindings, limit, offset)
     .all<RssEntry>();
