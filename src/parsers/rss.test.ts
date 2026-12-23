@@ -47,3 +47,24 @@ describe("parseRss", () => {
     expect(entries[0]?.sourceCategories).toEqual(["保育課", "子育て", "保育所", "子育て・教育"]);
   });
 });
+
+describe("RSS parser input", () => {
+  it("preserves Atom links, namespaces, entities and CDATA", () => {
+    const [entry] = parseRss(`<feed xmlns="http://www.w3.org/2005/Atom">
+      <entry><title><![CDATA[Library & hall]]></title>
+        <link rel="self" href="https://example.invalid/feed"/>
+        <link rel="alternate" href="https://example.invalid/item?a=1&amp;b=2"/>
+        <updated>2026-12-23T00:00:00Z</updated>
+      </entry></feed>`);
+    expect(entry).toEqual({
+      title: "Library & hall",
+      link: "https://example.invalid/item?a=1&b=2",
+      publishedAt: "2026-12-23T00:00:00Z",
+      sourceCategories: [],
+    });
+  });
+
+  it("does not treat a non-feed document as RSS entries", () => {
+    expect(parseRss("<html><item><title>Not a feed</title><link>https://example.invalid/</link></item></html>")).toEqual([]);
+  });
+});
