@@ -99,3 +99,22 @@ describe("scheduled jobs", () => {
     expect(shouldAuditRss(new Date("2026-05-27T18:00:00.000Z"))).toBe(false);
   });
 });
+
+describe("API middleware on unknown paths", () => {
+  it("returns 404 for an unknown encoded path with no data read", async () => {
+    const response = await app.request("/api/v2/missing%0Apath", {}, createEnv(allowAllRateLimiter()));
+    expect(response.status).toBe(404);
+  });
+
+  it("enforces the API limiter for an unknown path", async () => {
+    const response = await app.request("/api/v2/missing", {}, createEnv({ async limit() { return { success: false }; } }));
+    expect(response.status).toBe(429);
+  });
+});
+
+it("rate limits encoded line terminators on unknown API paths", async () => {
+  for (const path of ["/api/v2/missing%0Apath", "/api/v2/missing%0Dpath", "/api/v2/missing%E2%80%A8path"]) {
+    const response = await app.request(path, {}, createEnv({ async limit() { return { success: false }; } }));
+    expect(response.status).toBe(429);
+  }
+});
